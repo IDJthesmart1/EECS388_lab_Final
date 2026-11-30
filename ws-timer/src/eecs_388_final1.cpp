@@ -1,73 +1,71 @@
-/******************************************************************************
- *   Header Includes
- *******************************************************************************/
-
 #include <Arduino.h>
 #include "timer.h"
+#include "eecs_388_lib.h"
 
-/******************************************************************************
- *   Function: setup() - Initializes the Arduino System
- *      Pre condition:
- *          Hardware must be properly connected (sensors, LEDS, etc.)
- *      Post condition:
- *          Runs initialization calls one time on power up
- *          Input/Output (IO) pins are configured
- *******************************************************************************/
-void setup() {
+void loop() { }
+
+void setup()
+{
   uart_init();
 
   unsigned char pin;
-
-  get_timer_pin(1, CHANNEL_A, &pin);
-
-  ser_printf("Setup blinking on pin: %d", pin);
-
-  //enable_interrupt();
-
+  setup_pwm_freq(1, 50, 750);
+  get_timer_pin(1, CHANNEL_B, &pin);
   gpio_mode(pin, GPIO_OUTPUT);
-  gpio_write(pin, OFF);
+  ser_printf("Setup servo on pin: %d", pin);
 
-  DDRB |= (1 << PB1);
-  config_interrupt(1, T1_INPUT_CAPTURE, ALLOW_INTERRUPT);
-
-  if (setup_period_20ms_pwm(CHANNEL_A, to_duty_cycle(200, 1)))
-    ser_printf("Error!");
+  config_interrupt(1, COUNTER_OVERFLOW, ALLOW_INTERRUPT);
+  enable_interrupt();
 
   return;
 }
 
-int angles[] = {0, 10, 20, 30, 40, 50};
+#define SERVO_MIN_DC    (500)   // 0.01%
+#define SERVO_MAX_DC    (1000)  // 0.01%
+#define SERVO_MAX_SPEED (500)   // deg/s
+#define SERVO_MIN_SPEED (50)    // deg/s
+#define SERVO_PERIOD_US (20000) // us
+#define SERVO_MAX_ANGLE (180)   // deg
 
-/******************************************************************************
- *   Function: loop() - Main execution loop
- *      Pre condition:
- *          setup() has been executed and system is initialized
- *      Post condition:
- *          Performs a single iteration of the system's function
- *          Repeates indefinetely unless the board is reset or powered off
- *******************************************************************************/
-void loop() {
+#define TOP_SPEED       (500)   // 5 * mph
 
-}
+const uint8_t ANGLE_VALUES[11] = {10, 25, 75, 45, 100, 40, 125, 15, 150, 50, 170};
+const uint8_t ANGLE_COUNT = 11;
 
-volatile uint16_t time_idx = 0;
-volatile uint16_t i = 1;
+volatile uint16_t speed = 1;
 
-ISR(TIMER1_CAPT_vect)
+ISR(TIMER1_OVF_vect)
 {
-  time_idx ++;
-  ser_printf("after 20ms!!, %d", time_idx);
+  static uint8_t index = 0;
+  static int16_t current_angle = 0;
 
-  if (time_idx == 50)
-  {
-    ser_printf("after 1s im changing.");
-    time_idx = 0;
-    if (setup_period_20ms_pwm(CHANNEL_A, to_duty_cycle(200, i++)))
-      ser_printf("Error!");
+  // Higher vehicle speed => slower servo rotation
+  uint16_t clamped_speed = min(speed, TOP_SPEED);
 
-    if (i >= 19)
-    {
-      i = 1;
-    }
-  }
+  // scale servo angular velocity by normalized vehicle speed
+  uint16_t servo_speed = SERVO_MAX_SPEED - ((uint32_t) clamped_speed * (SERVO_MAX_SPEED - SERVO_MIN_SPEED) / TOP_SPEED);
+  int16_t step = (uint32_t) servo_speed * SERVO_PERIOD_US / 1000000UL;
+
+  int16_t target_angle = ANGLE_VALUES[index];
+
+  // Move towards target angle
+  if (current_angle < target_angle)
+    current_angle = min(current_angle + step, target_angle);
+  else if (current_angle > target_angle)
+    current_angle = max(current_angle - step, target_angle);
+
+  // Convert angle to duty cycle
+  uint32_t dc = SERVO_MIN_DC + (uint32_t)current_angle * (SERVO_MAX_DC - SERVO_MIN_DC) / SERVO_MAX_ANGLE;
+
+  // Check TOP value
+  uint16_t TOP = 0;
+  get_compare(1, CHANNEL_A, &TOP);
+
+  // set new compare value (controlls DC)
+  uint16_t compare = dc * (TOP + 1UL) / 10000 - 1; 
+  config_compare(1, CHANNEL_B, compare);
+
+  // Advance when target is reached
+  if (current_angle == target_angle)
+    index = (index + 1) % ANGLE_COUNT;
 }

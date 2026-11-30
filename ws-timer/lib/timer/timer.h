@@ -19,37 +19,40 @@ void enable_interrupt();
 void disable_interrupt();
 
 /************************************************************************/
-/* MATH HELPERS                                                         */
-/************************************************************************/
-
-uint32_t pow(uint32_t n, uint32_t e);
-
-/************************************************************************/
 /* TIMER CONTROLS                                                       */
 /************************************************************************/
 
-/************************************************************************/
-/* Timer 0: 8bits, 	maximum time 0.016384s or 16384us                   */
-/* Timer 1: 16bits, maximum time 4.194304s or 4194304us                 */
-/* Timer 2: 8bits, 	maximum time 0.016384s or 16384us                   */
-/************************************************************************/
 uint8_t setup_period(unsigned char timer, uint32_t period_us);
 
 /************************************************************************/
-/* Timer 0: Fast PWM, fixed TOP=255, max frequency 62.5kHz              */
-/* Timer 1: Fast PWM, fixed TOP=1, max frequency 8MHz                   */
-/* Timer 2: Fast PWM, fixed TOP=255, max frequency 62.5kHz              */
-/* Timer 0/2: Fast PWM, fixed TOP=OCRnA, max frequency 8MHz             */
+/* SIMPLE PWM FREQUENCIES                                               */
 /************************************************************************/
-uint8_t setup_pwm(
-  unsigned char timer,
-  unsigned char channel,
-  uint16_t frequency_Hz,
-  uint16_t duty_cycle_pct
-);
 
-uint16_t to_duty_cycle(uint16_t period_ms, uint16_t block_ms);
+#define T01_FREQ_62_5_KHZ   T0_PRESCALER_1
+#define T01_FREQ_7_81_KHZ   T0_PRESCALER_8
+#define T01_FREQ_976_HZ     T0_PRESCALER_64
+#define T01_FREQ_244_HZ     T0_PRESCALER_256
+#define T01_FREQ_61_HZ      T0_PRESCALER_1024
 
-uint8_t setup_period_20ms_pwm(unsigned char channel, uint16_t duty_cycle_10pct);
+#define T2_FREQ_62_5_KHZ    T2_PRESCALER_1
+#define T2_FREQ_7_81_KHZ    T2_PRESCALER_8
+#define T2_FREQ_1_95_KHZ    T2_PRESCALER_32
+#define T2_FREQ_976_HZ      T2_PRESCALER_64
+#define T2_FREQ_488_HZ      T2_PRESCALER_128
+#define T2_FREQ_244_HZ      T2_PRESCALER_256
+#define T2_FREQ_61_HZ       T2_PRESCALER_1024
+
+// TOP=0xFF
+uint8_t setup_pwm_simple(uint8_t timer, unsigned char channel, unsigned char prescaler, uint16_t duty_cycle_100pct);
+
+/************************************************************************/
+/* VARIABLE PWM                                                         */
+/************************************************************************/
+
+// Generalized PWM frequency configuration
+uint8_t setup_pwm_freq(uint8_t timer, uint32_t freq_Hz, uint16_t duty_cycle_100pct);
+
+// TOP=OCRnA, DC controlled by OCRnB
+uint8_t setup_pwm_variable(uint8_t timer, unsigned char prescaler, uint16_t TOP, uint16_t duty_cycle_100pct);
 
 #endif

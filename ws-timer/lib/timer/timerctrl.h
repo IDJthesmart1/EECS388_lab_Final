@@ -10,7 +10,6 @@
 #define TIMER_CTRL_API
 
 #include <avr/io.h>
-#include <eecs_388_lib.h>
 
 /************************************************************************/
 /* API TIMER CODES                                                      */
@@ -72,28 +71,26 @@ uint8_t config_wgen(unsigned char timer, unsigned char wgm);
 #define CTCNORM_CLEAR_OUT   (0b10)
 #define CTCNORM_SET_OUT     (0b11)
 
-#define PWM_F_DISCONNECT    (0b00)
-#define PWM_F_TOGGLE        (0b01)
-#define PWM_F_NINVERT       (0b10)
-#define PWM_F_INVERT        (0b11)
+#define PWM_DISCONNECT    (0b00)
+#define PWM_TOGGLE        (0b01)
+#define PWM_NINVERT       (0b10)
+#define PWM_INVERT        (0b11)
 
 #define CHANNEL_A   (0b0)
 #define CHANNEL_B   (0b1)
 
-/************************************************************************/
-/* CHANNEL PINS                                                         */
-/* - Timer 0/A: D6                                                      */
-/* - Timer 0/B: D5                                                      */
-/* - Timer 1/A: D9                                                      */
-/* - Timer 1/B: D10                                                     */
-/* - Timer 2/A: D11                                                     */
-/* - Timer 2/B: D3                                                      */
-/************************************************************************/
+// Arduino pin mappings
+#define T0A_OUT     (6)
+#define T0B_OUT     (5)
+#define T1A_OUT     (9)
+#define T1B_OUT     (10)
+#define T2A_OUT     (11)
+#define T2B_OUT     (3)
 
 // Configures how an output compare channel controls its hardware output pin.
 uint8_t config_chan(unsigned char timer, unsigned char channel, unsigned char ctrl);
 
-// Retrives the GPIO pin associated with a timer's output compare channel (see CHANNEL PINS).
+// Retrieves the GPIO pin associated with a timer's output compare channel (see CHANNEL PINS).
 uint8_t get_timer_pin(unsigned char timer, unsigned char channel, unsigned char* pin);
 
 /************************************************************************/

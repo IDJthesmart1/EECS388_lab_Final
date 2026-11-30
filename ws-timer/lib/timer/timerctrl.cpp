@@ -7,6 +7,7 @@
 /************************************************************************/
 
 #include <timerctrl.h>
+#include <stddef.h>
 
 /************************************************************************/
 /* TIMER WAVEFORM CONTROLS                                              */
@@ -67,12 +68,12 @@ uint8_t config_chan(unsigned char timer, unsigned char channel, unsigned char ct
 }
 
 uint8_t get_timer_pin(unsigned char timer, unsigned char channel, unsigned char* pin) {
-  if (channel > 1 || timer > 2)
+  if (channel > 1 || timer > 2 || pin == NULL)
     return INVALID_ARG;
 
-  if (timer == 0) *pin = channel == CHANNEL_A ? GPIO_6 : GPIO_5;
-  if (timer == 1) *pin = channel == CHANNEL_A ? GPIO_9 : GPIO_10;
-  if (timer == 2) *pin = channel == CHANNEL_A ? GPIO_11 : GPIO_3;
+  if (timer == 0) *pin = channel == CHANNEL_A ? T0A_OUT : T0B_OUT;
+  if (timer == 1) *pin = channel == CHANNEL_A ? T1A_OUT : T1B_OUT;
+  if (timer == 2) *pin = channel == CHANNEL_A ? T2A_OUT : T2B_OUT;
 
   return SUCCESS;
 }
@@ -150,7 +151,7 @@ uint8_t config_compare(unsigned char timer, unsigned char channel, uint16_t comp
 }
 
 uint8_t get_compare(unsigned char timer, unsigned char channel, uint16_t* comp) {
-  if (timer > 2 || channel > 1)
+  if (timer > 2 || channel > 1 || comp == NULL)
     return INVALID_ARG;
 
   if (timer == 0) *comp = channel == CHANNEL_A ? OCR0A : OCR0B;
@@ -188,7 +189,7 @@ uint8_t config_counter(unsigned char timer, uint16_t count) {
 }
 
 uint8_t get_counter(unsigned char timer, uint16_t* count) {
-  if (timer > 2)
+  if (timer > 2 || count == NULL)
     return INVALID_ARG;
 
   if (timer == 0) *count = TCNT0;
@@ -243,7 +244,7 @@ uint8_t config_interrupt(unsigned char timer, unsigned char interrupt, unsigned 
 }
 
 uint8_t get_interrupted(unsigned char timer, unsigned char interrupt, unsigned char* happened) {
-  if (timer > 2)
+  if (timer > 2 || happened == NULL)
     return INVALID_ARG;
 
   if (interrupt > 2 && interrupt != T1_INPUT_CAPTURED)
@@ -324,7 +325,7 @@ uint8_t config_t2_external(unsigned char enable) {
 }
 
 uint8_t get_t2_busy(unsigned char flag, unsigned char* busy) {
-  if (flag > 4)
+  if (flag > 4 || busy == NULL)
     return INVALID_ARG;
 
   *busy = (ASSR >> flag) & T2_BUSY;
@@ -346,7 +347,7 @@ uint8_t config_power_reduction(unsigned char feat, unsigned char enabled) {
 }
 
 uint8_t get_power_reduction(unsigned char feat, unsigned char* enabled) {
-  if (feat == 4 || feat > 7)
+  if (feat == 4 || feat > 7 || enabled == NULL)
     return INVALID_ARG;
 
   *enabled = (PRR >> feat) & PR_ENABLED;
