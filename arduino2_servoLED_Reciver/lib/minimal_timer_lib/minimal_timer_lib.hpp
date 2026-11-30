@@ -4,14 +4,6 @@ extern "C" {
 #include <stdint.h>
 }
 
-/*
-/ Implemented mode combinations:
-/ timer_id: mode(s): period_register
-/ 0: 2(CTC), 7(FPWM): OCR0A
-/ 1: 12(CTC), 14(FPWM): ICR1
-/ 2: 2(CTC), 7(FPWM): OCR2A
-*/
-
 //------------------------------------------------------------------------------
 // Internal linkage points (NOT part of the public API)
 //------------------------------------------------------------------------------
@@ -22,6 +14,8 @@ extern "C" {
 namespace timer_detail {
   void ctcm_apply(uint8_t timer_id, uint32_t period_us, bool pin, bool interrupt);
   void fpwm_apply(uint8_t timer_id, uint32_t period_us, bool pin, bool interrupt, uint8_t duty_cycle);
+  bool fpwm_update_ds(uint8_t timer_id, uint8_t duty_cycle);
+  bool fpwm_update_us(uint8_t timer_id, uint32_t pulse_us);
 }
 
 //------------------------------------------------------------------------------
@@ -65,11 +59,27 @@ inline void fpwm_init() {
   // Compile-time checks:
   static_assert(timer_id <= 2, "Error: Timer ID must be 0, 1, or 2.");
   static_assert(!(timer_id != 1 && period_us > 16384), "Error: 8-bit Timers (0 and 2) cannot exceed 16,384 us.");
-  static_assert(period_us >= 1, "Error: Period must be at least 1 us.");
   static_assert(period_us < 4194304, "Error: 16-bit Timer (1) cannot exceed 4,194,304 us.");
+  static_assert(period_us >= 1, "Error: Period must be at least 1 us.");
   static_assert(duty_cycle <= 200, "Error: Duty cycle must be between 0 and 200.");
 
   timer_detail::fpwm_apply(timer_id, period_us, pin, interrupt, duty_cycle);
 }
 
-void fpwm_update(uint8_t timer_id, uint32_t period_us, uint8_t duty_cycle);
+// Updates return false if the timer is not initialized for PWM or the value is invalid.
+// Runtime updates validate their value before checking the configured timer.
+template <uint8_t timer_id>
+inline bool fpwm_update_ds(uint8_t duty_cycle) {
+  static_assert(timer_id <= 2, "Error: Timer ID must be 0, 1, or 2.");
+
+  return timer_detail::fpwm_update_ds(timer_id, duty_cycle);
+}
+
+template <uint8_t timer_id>
+inline bool fpwm_update_us(uint32_t pulse_us) {
+  static_assert(timer_id <= 2, "Error: Timer ID must be 0, 1, or 2.");
+
+  return timer_detail::fpwm_update_us(timer_id, pulse_us);
+}
+
+void ctcm_stop(uint8_t timer_id);

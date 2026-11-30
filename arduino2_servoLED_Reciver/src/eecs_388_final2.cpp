@@ -22,9 +22,6 @@ extern "C" {
 #define MAX_ANGLE       (180)     /* degrees */
 // Speed assumes no load and slowest case of 4.8V
 #define SERVO_SPEED     (2000)    /* 2000 us/deg (0.12 seconds per 60 degrees) */
-
-// Simulated code for the angles from the lab sheet
-const int ANGLE_VALUES[] = { 10, 25, 75, 45, 100, 40, 125, 15, 150, 50, 170 };
 //------------------------------------------------------------------------------
 // Application specific definitions
 //------------------------------------------------------------------------------
@@ -35,22 +32,29 @@ struct LED {
 
 LED red = { GPIO_11, false };
 LED green = { GPIO_12, false };
+volatile uint8_t red_flash_ticks = 0;
+volatile bool red_flash_on = false;
 
 struct Servo {
-  uint8_t pin;
   int angle_state;
 };
 
-Servo steering = { GPIO_9, MIN_ANGLE };
+Servo steering = { MIN_ANGLE };
 
 //-------------------------------------------------------------------------------
 
 void turnOn(LED& led) {
+  if (led.state == 2) {
+    ctcm_stop(2);
+  }
   gpio_write(led.pin, ON);
   led.state = 1;
 }
 
 void turnOff(LED& led) {
+  if (led.state == 2) {
+    ctcm_stop(2);
+  }
   gpio_write(led.pin, OFF);
   led.state = 0;
 }
@@ -64,8 +68,17 @@ void toggle(LED& led) {
 }
 
 void flash(LED& led) {
-  ctcm_init<2, 14286, true, false>(); // 100ms period divided into 7 (16ms max), GPIO_11
+  if (led.state == 2) {
+    return;
+  }
+  ctcm_stop(2);
+  gpio_write(led.pin, OFF);
   led.state = 2;
+  red_flash_ticks = 0;
+  red_flash_on = false;
+  TCNT2 = 0;
+  TIFR2 = (1 << OCF2A);
+  ctcm_init<2, 10000, false, true>();
 }
 
 const unsigned long pulse_range = SERVO_PULSE_MAX - SERVO_PULSE_MIN;
@@ -86,14 +99,14 @@ void setup() {
   uart_init();     // Initialize UART for serial communication
 
   sei();
-  fpwm_init<1, 20000, true, true, 0>();
+  fpwm_init<1, 20000, true, true, 100>();
 
   //Setup Auto-break LEDs for Distance
   gpio_mode(GPIO_12, GPIO_OUTPUT); //GREEN
   gpio_mode(GPIO_11, GPIO_OUTPUT); //RED
 }
 
-int8_t acceleration = 0; // global variable to track acceleration, measured in 0.2 mph per 1/50 of a second (1 mph per second)
+volatile int8_t acceleration = 1; // global variable to track acceleration, measured in 0.2 mph per 1/50 of a second (1 mph per second)
 // 1 = accelerating / no breaking, -1 = brake lightly, -2 = brake hard, -3 = must stop
 /******************************************************************************
  *   Function: ISR(USART_RX_vect) - UART Receive Data Interrupt Service Routine
@@ -106,16 +119,16 @@ int8_t acceleration = 0; // global variable to track acceleration, measured in 0
 ISR(USART_RX_vect) {
   // distance is now a value between 0 and 255 where each unit represents 2 cm
   // Valid range of 30 - 540 cm (technically, anything above 200 cm is considered "safe to proceed")
-  uint8_t distance_received = ser_read();
-  if (distance_received > 200) {
+  uint8_t distance_received = UDR0; // Directly read the received byte from the UART data register
+  if (distance_received > 100) {
     turnOn(green);
     turnOff(red);
     acceleration = 1;
-  } else if (distance_received > 100) {
+  } else if (distance_received > 50) {
     turnOn(red);
     turnOn(green);
     acceleration = -1;
-  } else if (distance_received > 60) {
+  } else if (distance_received > 30) {
     turnOn(red);
     turnOff(green);
     acceleration = -2;
@@ -127,11 +140,34 @@ ISR(USART_RX_vect) {
 
 }
 
+/******************************************************************************
+ *   Function: ISR(TIMER2_COMPA_vect) - Flashing LED Interrupt Service Routine
+ *      Description:
+ *          This function is called when Timer 2 matches its compare/TOP value.
+ *          It is used to control the flashing of the red LED.
+ *      Pre condition:
+ *          Timer 2 is initialized
+ *      Post condition:
+ *          Flashes the red LED on and off
+ *******************************************************************************/
+ISR(TIMER2_COMPA_vect) {
+  if (++red_flash_ticks < 10) {
+    return;
+  }
+
+  red_flash_ticks = 0;
+  red_flash_on = !red_flash_on;
+  gpio_write(GPIO_11, red_flash_on ? ON : OFF);
+}
+
 #define TOP_SPEED 500 // 100 mph in 0.2 mph increments
-uint32_t speed = 0; // global variable to track speed, measured in 0.2mph increments
+volatile uint32_t speed = 0; // global variable to track speed, measured in 0.2mph increments
+
+// Values for the angles from the lab sheet
+const int ANGLE_VALUES[] = { 10, 25, 75, 45, 100, 40, 125, 15, 150, 50, 170 };
 
 #define NUM_ANGLES 11
-volatile uint32_t current_angle_f = ANGLE_VALUES[0];
+volatile int32_t current_angle_tenths = ANGLE_VALUES[0] * 10;
 volatile uint32_t angle_index = 0;
 
 // Acceleration: no breaking: 0 to 60 in 6 seconds, brake lightly: 60 to 0 in 6 seconds
@@ -147,14 +183,14 @@ volatile uint32_t angle_index = 0;
  *      Post condition:
  *          Updates the speed variable based on the current acceleration value
  *******************************************************************************/
-ISR(TIMER1_CAPT_vect) {
+ISR(TIMER1_OVF_vect) {
   // Only possible values for acceleration are 1, -1, -2, and -3
   // Speed is anything from 0 to 500
   if (acceleration == 1 && speed < TOP_SPEED) {
     speed++; // Prevent speed from overflowing
   } else if (speed > 3) {
     speed = static_cast<uint32_t>(speed + acceleration); // Update speed based on the acceleration
-  } else if (speed <= 3) {
+  } else {
     // snap to zero if speed is less than or equal to 3 (0.6 mph)
     speed = 0; // Prevent speed from underflowing
   }
@@ -164,27 +200,29 @@ ISR(TIMER1_CAPT_vect) {
     return;
   }
 
-  // 10 deg/tick at speed=1, down to ~1 deg/tick at speed=500
-  float step_deg = 10.0f - ((float)speed / (float)TOP_SPEED) * 9.0f;
-  if (step_deg < 1.0f) step_deg = 1.0f;
+  // 10 deg/tick at speed == 1, down to 1 deg/tick at TOP_SPEED
+  int32_t step_tenths = 100 - ((int32_t)speed * 90) / TOP_SPEED;
+  if (step_tenths < 10) step_tenths = 10;
 
-  float target = (float) ANGLE_VALUES[angle_index];
-  float diff = target - current_angle_f;
+  int32_t target_tenths = ANGLE_VALUES[angle_index] * 10;
+  int32_t diff = target_tenths - current_angle_tenths;
 
-  if (diff > step_deg) {
-    current_angle_f += step_deg;
-  } else if (diff < -step_deg) {
-    current_angle_f -= step_deg;
+  if (diff > step_tenths) {
+    current_angle_tenths += step_tenths;
+  } else if (diff < -step_tenths) {
+    current_angle_tenths -= step_tenths;
   } else {
-    current_angle_f = target;
+    current_angle_tenths = target_tenths;
     angle_index = (angle_index + 1) % NUM_ANGLES;
   }
-  
-  uint32_t deg = (uint32_t) current_angle_f;
+
+  int32_t deg = current_angle_tenths / 10;
+  if (deg < MIN_ANGLE) deg = MIN_ANGLE;
   if (deg > MAX_ANGLE) deg = MAX_ANGLE;
 
-  uint32_t period = SERVO_PULSE_MIN + (uint32_t)(((uint64_t)deg * (SERVO_PULSE_MAX - SERVO_PULSE_MIN)) / MAX_ANGLE);
-  fpwm_update(1, 20, (period*1000)/20);
+  uint32_t pulse_us = SERVO_PULSE_MIN +
+    ((uint32_t)deg * pulse_range) / angle_range;
+  fpwm_update_us<1>(pulse_us);
 }
 
 /******************************************************************************

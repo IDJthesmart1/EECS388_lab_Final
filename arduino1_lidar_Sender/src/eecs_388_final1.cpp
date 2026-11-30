@@ -1,12 +1,13 @@
 /******************************************************************************
  *   Header Includes
  *******************************************************************************/
+extern "C" {
+#include <stdint.h>
+}
+
 #include <Arduino.h>
 
-#include <stdint.h>
-#include <string.h>
-
-#include "eecs_388_lib.h"
+#include "eecs_388_lib.hpp"
 
 /******************************************************************************
  *   Function: setup() - Initializes the Arduino System

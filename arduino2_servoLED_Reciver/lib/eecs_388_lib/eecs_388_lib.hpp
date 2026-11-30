@@ -1,7 +1,7 @@
 #pragma once
 
 extern "C" {
-  #include <stdint.h>
+#include <stdint.h>
 }
 
 /******************************************************************************
@@ -34,8 +34,8 @@ extern "C" {
  *   eecs388 library APIs (similiar to Arduino)
  *******************************************************************************/
 
-  void gpio_mode(uint8_t pin, uint8_t mode);
-  void gpio_write(uint8_t pin, uint8_t val);
-  char ser_read();
-  void ser_write(const uint8_t& c);
-  void uart_init();
+void gpio_mode(uint8_t pin, uint8_t mode);
+void gpio_write(uint8_t pin, uint8_t val);
+char ser_read();
+void ser_write(const uint8_t& c);
+void uart_init();

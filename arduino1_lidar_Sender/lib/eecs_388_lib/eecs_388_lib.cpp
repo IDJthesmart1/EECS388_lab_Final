@@ -2,12 +2,12 @@
  *   Header Includes
  *******************************************************************************/
 extern "C" {
+#include <stdint.h>
+}
+
 #include <avr/io.h>
 #include "wiring_private.h"
 #include "pins_arduino.h"
-
-#include <stdint.h>
-}
 
 #include "eecs_388_lib.hpp"
 
