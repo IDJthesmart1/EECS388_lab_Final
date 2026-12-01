@@ -67,6 +67,7 @@ inline void fpwm_init() {
 }
 
 // Updates return false if the timer is not initialized for PWM or the value is invalid.
+//                true  if the update was successful.
 // Runtime updates validate their value before checking the configured timer.
 template <uint8_t timer_id>
 inline bool fpwm_update_ds(uint8_t duty_cycle) {
@@ -82,4 +83,4 @@ inline bool fpwm_update_us(uint32_t pulse_us) {
   return timer_detail::fpwm_update_us(timer_id, pulse_us);
 }
 
-void ctcm_stop(uint8_t timer_id);
+bool ctcm_stop(uint8_t timer_id);

@@ -21,17 +21,23 @@ extern "C" {
 #define MIN_ANGLE       (0)       /* degrees */
 #define MAX_ANGLE       (180)     /* degrees */
 // Speed assumes no load and slowest case of 4.8V
-#define SERVO_SPEED     (2000)    /* 2000 us/deg (0.12 seconds per 60 degrees) */
+#define SERVO_SPEED     (2000)    /* 2000 us/deg (0.12 seconds per 60 degrees) (10 deg / 20 ms) */
 //------------------------------------------------------------------------------
 // Application specific definitions
 //------------------------------------------------------------------------------
+
+enum LEDMode : uint8_t {
+  LED_OFF,
+  LED_ON,
+  LED_FLASHING
+};
 struct LED {
   uint8_t pin;
-  uint8_t state; // 0 = off, 1 = on, 2 = flashing
+  LEDMode state;
 };
 
-LED red = { GPIO_11, false };
-LED green = { GPIO_12, false };
+LED red = { GPIO_11, LED_OFF };
+LED green = { GPIO_12, LED_OFF };
 volatile uint8_t red_flash_ticks = 0;
 volatile bool red_flash_on = false;
 
@@ -44,23 +50,23 @@ Servo steering = { MIN_ANGLE };
 //-------------------------------------------------------------------------------
 
 void turnOn(LED& led) {
-  if (led.state == 2) {
+  if (led.state == LED_FLASHING) {
     ctcm_stop(2);
   }
   gpio_write(led.pin, ON);
-  led.state = 1;
+  led.state = LED_ON;
 }
 
 void turnOff(LED& led) {
-  if (led.state == 2) {
+  if (led.state == LED_FLASHING) {
     ctcm_stop(2);
   }
   gpio_write(led.pin, OFF);
-  led.state = 0;
+  led.state = LED_OFF;
 }
 
 void toggle(LED& led) {
-  if (led.state == 0) {
+  if (led.state == LED_OFF) {
     turnOn(led);
   } else {
     turnOff(led);
@@ -68,12 +74,12 @@ void toggle(LED& led) {
 }
 
 void flash(LED& led) {
-  if (led.state == 2) {
+  if (led.state == LED_FLASHING) {
     return;
   }
   ctcm_stop(2);
   gpio_write(led.pin, OFF);
-  led.state = 2;
+  led.state = LED_FLASHING;
   red_flash_ticks = 0;
   red_flash_on = false;
   TCNT2 = 0;
@@ -88,12 +94,12 @@ const unsigned long angle_range = MAX_ANGLE - MIN_ANGLE;
 /******************************************************************************
  *   Function: setup() - Initializes the Arduino System
  *      Pre condition:
- *          Hardware must be properly connected (BMP180 sensors, etc.)
+ *          UART, LED, and servo hardware must be properly connected
  *      Post condition:
  *          Runs initialization calls one time on power up
- *          UART is initialized for ser_printf()
- *          I2C is initialized for communication with BMP180
- *          calib_data is filled with calibration data from BMP180
+ *          UART is initialized for serial communication
+ *          Timer 1 is initialized as a 20 ms Fast PWM output
+ *          Green and red LED GPIO pins are configured as outputs
  *******************************************************************************/
 void setup() {
   uart_init();     // Initialize UART for serial communication
@@ -106,15 +112,15 @@ void setup() {
   gpio_mode(GPIO_11, GPIO_OUTPUT); //RED
 }
 
-volatile int8_t acceleration = 1; // global variable to track acceleration, measured in 0.2 mph per 1/50 of a second (1 mph per second)
-// 1 = accelerating / no breaking, -1 = brake lightly, -2 = brake hard, -3 = must stop
+volatile int8_t acceleration = 1; // Acceleration state in speed units per 20 ms Timer 1 update
+// 1 = accelerate, -1 = brake lightly, -2 = brake hard, -3 = brake urgently
 /******************************************************************************
  *   Function: ISR(USART_RX_vect) - UART Receive Data Interrupt Service Routine
  *      Pre condition:
- *          uart_setup() has been executed and system is initialized
+ *          uart_init() has been executed and the system is initialized
  *      Post condition:
  *          Reads the UART data register if and only if data has been received,
- *          and sets the LED states based on the received distance value
+ *          and updates the LED states and acceleration based on the distance byte
  *******************************************************************************/
 ISR(USART_RX_vect) {
   // distance is now a value between 0 and 255 where each unit represents 2 cm
@@ -143,12 +149,12 @@ ISR(USART_RX_vect) {
 /******************************************************************************
  *   Function: ISR(TIMER2_COMPA_vect) - Flashing LED Interrupt Service Routine
  *      Description:
- *          This function is called when Timer 2 matches its compare/TOP value.
- *          It is used to control the flashing of the red LED.
+ *          Timer 2 generates a 10 ms compare event while the red LED is flashing.
+ *          The event ISR counts ten events before toggling the red LED.
  *      Pre condition:
- *          Timer 2 is initialized
+ *          Timer 2 is initialized in CTC mode with the red LED in flashing mode
  *      Post condition:
- *          Flashes the red LED on and off
+ *          The red LED flashes with approximately 100 ms spent on, then spent off
  *******************************************************************************/
 ISR(TIMER2_COMPA_vect) {
   if (++red_flash_ticks < 10) {
@@ -162,6 +168,8 @@ ISR(TIMER2_COMPA_vect) {
 
 #define TOP_SPEED 500 // 100 mph in 0.2 mph increments
 volatile uint32_t speed = 0; // global variable to track speed, measured in 0.2mph increments
+// Speed will scale the servo speed so that the steering will be faster at low speeds and slower at high speeds.
+// The servo angle represents the absolute angle of the car, and it takes longer to turn at high speeds
 
 // Values for the angles from the lab sheet
 const int ANGLE_VALUES[] = { 10, 25, 75, 45, 100, 40, 125, 15, 150, 50, 170 };
@@ -170,18 +178,21 @@ const int ANGLE_VALUES[] = { 10, 25, 75, 45, 100, 40, 125, 15, 150, 50, 170 };
 volatile int32_t current_angle_tenths = ANGLE_VALUES[0] * 10;
 volatile uint32_t angle_index = 0;
 
-// Acceleration: no breaking: 0 to 60 in 6 seconds, brake lightly: 60 to 0 in 6 seconds
-//               brake hard: 60 to 0 in 3 seconds, must stop: 60 to 0 in 3 seconds
+// Acceleration: Comparable to an average economy sedan
+//               no breaking: 0 to 60 mph in 6 seconds
+//               brake lightly: 60 to 0 mph in 6 seconds
+//               brake hard: 60 to 0 mph in 3 seconds
+//               must stop: 60 to 0 mph in 2 seconds
 /******************************************************************************
- *   Function: ISR(TIMER1_CAPT_vect) - Servo PWM Interrupt Service Routine
+ *   Function: ISR(TIMER1_OVF_vect) - Servo PWM Interrupt Service Routine
  *      Description:
- *          This function is called every 20ms exactly (50 Hz),
- *          and updates the servo's duty cycle to the new calculated angle value
- *          The changes take effect exactly one period delayed
+ *          This function is called when Timer 1 reaches TOP every 20 ms (50 Hz).
+ *          It updates the simulated speed and interpolates toward the next angle,
+ *          then updates the servo pulse width for the following PWM period.
  *      Pre condition:
- *          timer 1 is initialized
+ *          Timer 1 is initialized in Fast PWM mode
  *      Post condition:
- *          Updates the speed variable based on the current acceleration value
+ *          Updates speed and moves the current servo angle toward the next target
  *******************************************************************************/
 ISR(TIMER1_OVF_vect) {
   // Only possible values for acceleration are 1, -1, -2, and -3
@@ -191,7 +202,7 @@ ISR(TIMER1_OVF_vect) {
   } else if (speed > 3) {
     speed = static_cast<uint32_t>(speed + acceleration); // Update speed based on the acceleration
   } else {
-    // snap to zero if speed is less than or equal to 3 (0.6 mph)
+    // snap to zero if decelerating and speed is less than or equal to 3 (0.6 mph)
     speed = 0; // Prevent speed from underflowing
   }
 
@@ -220,8 +231,7 @@ ISR(TIMER1_OVF_vect) {
   if (deg < MIN_ANGLE) deg = MIN_ANGLE;
   if (deg > MAX_ANGLE) deg = MAX_ANGLE;
 
-  uint32_t pulse_us = SERVO_PULSE_MIN +
-    ((uint32_t)deg * pulse_range) / angle_range;
+  uint32_t pulse_us = SERVO_PULSE_MIN + ((uint32_t)deg * pulse_range) / angle_range;
   fpwm_update_us<1>(pulse_us);
 }
 
@@ -237,33 +247,32 @@ void loop() {
   /*
   / 15.9.2 Clear Timer on Compare Match Mode, and 15.9.3 Fast PWM Mode are available
   /
-  / Plan:
+  / Implementation details:
   /
-  / UART communication: LiDAR reading will be triggered by receive complete interrupt,
-  / from the LiDAR sensor to Arduino1, and then from Arduino1 to Arduino2.
+  / UART communication: A byte is received by USART RX complete interrupt.
+  / The byte represents the LiDAR distance and is sent from the LiDAR sensor to Arduino1,
+  / and then from Arduino1 to Arduino2.
   /
-  / Break control: The LED state will be set in the same ISR that reads the data line,
-  / so the state changes as soon as possible and the data never has to be stored in memory.
-  / A CTCM Timer will control the red pin directly when flashing,
-  / but loses control in any other state.
-  / The rest of the time changes will be standard GPIO writes.
+  / Brake control: The LED state and acceleration value are updated directly in the
+  / same ISR that reads the LiDAR data, so these updates happen as soon as the data is received.
+  / Timer 2 is used only for 10 ms red-LED flash timing; it does not directly drive the pin.
+  / GPIO writes from software had to be used because all timers have a maximum period shorter than 100 ms.
   /
-  / Servo control: CTC Timer with 20ms period will control the pin directly,
-  / an ISR will only trigger at the end of the period,
-  / and update the compare match register with the new duty cycle every 20ms.
+  / Servo control: Timer 1 uses Fast PWM with a 20 ms period on GPIO_10.
+  / At every Timer 1 overflow, the ISR updates simulated speed and servo angle,
+  / and updates the output compare value for the following PWM period.
+  / This allows the servo to move slower than it's maximum speed,
+  / by asking it to move a smaller distance each 20 ms.
   /
-  / Speed simulation: A global int will track "speed."
-  / We need to determine reasonable acceleration and deceleration rates to hardcode.
-  / Once that is done a CTCM timer can run a ISR at consistant intervals to update the speed variable,
-  / according to the amount of breaking being applied. The speed will also scale the steering speed,
-  / so that the servo will not turn as fast at high speeds.
+  / Speed simulation: The speed is a global uint32_t corresponding to 0.2 mph increments.
+  / Acceleration is set by the USART ISR, and Timer 1 updates speed every 20 ms.
+  / Speed scales the steering step from 10 degrees per 20 ms just before stopping to
+  / 1 degree per 20 ms at the 100 mph maximum.
   /
-  /
-  / LED flashing timer: Mode: CTC, Period: 100ms, Duty cycle: 50%
-  / Servo PWM timer: Mode: Fast PWM, Period: 20ms, Duty cycle: set to the calculated angle, ISR: Update the duty cycle every iteration.
-  /
-  / Speed will scale the servo speed so that the steering will be faster at low speeds and slower at high speeds.
-  / The servo angle represents the absolute angle of the car, and it takes longer to turn at high speeds. - Approved by TA
+  / LED flashing timer: Timer 2 CTC, 10 ms compare interval; the ISR manually toggles GPIO_11
+  / after every ten intervals, producing approximately 100 ms on/off phases.
+  / Servo PWM timer: Timer 1 Fast PWM, 20 ms period; pulse width is calculated
+  / from the clamped servo angle and updated every period.
   */
 
 }

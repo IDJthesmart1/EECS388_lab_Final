@@ -11,15 +11,15 @@ extern "C" {
 namespace {
 
   enum TimerMode : uint8_t {
-    TIMER_UNINITIALIZED,
+    TIMER_OFF,
     TIMER_CTC,
     TIMER_FPWM
   };
 
   TimerMode timer_modes[3] = {
-    TIMER_UNINITIALIZED,
-    TIMER_UNINITIALIZED,
-    TIMER_UNINITIALIZED
+    TIMER_OFF,
+    TIMER_OFF,
+    TIMER_OFF
   };
 
 //------------------------------------------------------------------------------
@@ -338,20 +338,13 @@ namespace timer_detail {
 
 } // namespace timer_detail
 
-void ctcm_stop(uint8_t timer_id) {
+bool ctcm_stop(uint8_t timer_id) {
   if (timer_id > 2) {
-    return;
+    return false;
   }
-  config_interrupt(timer_id, false);
-  if (timer_id == 0) {
-    TCCR0A &= ~0b00110000;
-    TCCR0B &= ~0b111;
-  } else if (timer_id == 1) {
-    TCCR1A &= ~0b11000000;
-    TCCR1B &= ~0b111;
-  } else {
-    TCCR2A &= ~0b11000000;
-    TCCR2B &= ~0b111;
-  }
-  timer_modes[timer_id] = TIMER_UNINITIALIZED;
+  config_interrupt(timer_id, false); // Disable interrupts
+  config_channel(timer_id, 0b00); // Disconnect output pin
+  config_scaler(timer_id, 0b000); // Stop the timer
+  timer_modes[timer_id] = TIMER_OFF;
+  return true;
 }
