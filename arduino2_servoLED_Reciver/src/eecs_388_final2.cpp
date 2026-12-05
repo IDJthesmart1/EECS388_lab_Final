@@ -51,7 +51,7 @@ Servo steering = { MIN_ANGLE };
 
 void turnOn(LED& led) {
   if (led.state == LED_FLASHING) {
-    ctcm_stop(2);
+    timer_stop<2>();
   }
   gpio_write(led.pin, ON);
   led.state = LED_ON;
@@ -59,7 +59,7 @@ void turnOn(LED& led) {
 
 void turnOff(LED& led) {
   if (led.state == LED_FLASHING) {
-    ctcm_stop(2);
+    timer_stop<2>();
   }
   gpio_write(led.pin, OFF);
   led.state = LED_OFF;
@@ -77,7 +77,7 @@ void flash(LED& led) {
   if (led.state == LED_FLASHING) {
     return;
   }
-  ctcm_stop(2);
+  timer_stop<2>();
   gpio_write(led.pin, OFF);
   led.state = LED_FLASHING;
   red_flash_ticks = 0;
@@ -102,14 +102,13 @@ const unsigned long angle_range = MAX_ANGLE - MIN_ANGLE;
  *          Green and red LED GPIO pins are configured as outputs
  *******************************************************************************/
 void setup() {
-  uart_init();     // Initialize UART for serial communication
-
-  sei();
-  fpwm_init<1, 20000, true, true, 100>();
+  uart_init();
+  fpwm_init<1, 20000, true, 100>(); // GPIO_5
 
   //Setup Auto-break LEDs for Distance
   gpio_mode(GPIO_12, GPIO_OUTPUT); //GREEN
   gpio_mode(GPIO_11, GPIO_OUTPUT); //RED
+  sei();
 }
 
 volatile int8_t acceleration = 1; // Acceleration state in speed units per 20 ms Timer 1 update

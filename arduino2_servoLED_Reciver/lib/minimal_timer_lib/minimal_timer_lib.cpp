@@ -3,11 +3,11 @@ extern "C" {
 }
 
 #include <avr/io.h>
+#include <avr/interrupt.h>
 
 #include "minimal_timer_lib.hpp"
 
-// Everything in this anonymous namespace has internal linkage: it cannot be
-// referenced, declared, or linked against from any other translation unit.
+// Everything in this anonymous namespace has a scope of this file only
 namespace {
 
   enum TimerMode : uint8_t {
@@ -16,7 +16,7 @@ namespace {
     TIMER_FPWM
   };
 
-  TimerMode timer_modes[3] = {
+  volatile TimerMode timer_modes[3] = {
     TIMER_OFF,
     TIMER_OFF,
     TIMER_OFF
@@ -25,6 +25,23 @@ namespace {
 //------------------------------------------------------------------------------
 // Register configuration functions (no input validation, for internal use only)
 //------------------------------------------------------------------------------
+
+// 16-bit registers can be interrupted between bytes
+// we need to disable dealing with interrupts while reading/writing
+// interrupt flags can stil be set, and they are delt with when SREG is restored
+static inline uint16_t get_16_bit_register(volatile uint16_t* reg) {
+  uint8_t oldSREG = SREG;
+  cli();
+  const uint16_t value = *reg;
+  SREG = oldSREG;
+  return value;
+}
+static inline void set_16_bit_register(volatile uint16_t* reg, uint16_t value) {
+  uint8_t oldSREG = SREG;
+  cli();
+  *reg = value;
+  SREG = oldSREG;
+}
 
 // Set the waveform generation mode (WGM)
   void config_mode(uint8_t timer_id, uint8_t mode) {
@@ -40,194 +57,133 @@ namespace {
     }
   }
 
-  // Set the clock TOP register determining the ticks per period
-  void config_top(uint8_t timer_id, uint16_t top) {
+  // Output Compare Channel A: Set the clock TOP register determining the ticks per period
+  void config_top(uint8_t timer_id, uint16_t total_ticks) {
     if (timer_id == 0) {
-      OCR0A = static_cast<uint8_t>(top);
+      OCR0A = static_cast<uint8_t>(total_ticks);
     } else if (timer_id == 1) {
-      ICR1 = top;
+      set_16_bit_register(&OCR1A, total_ticks);
     } else {
-      OCR2A = static_cast<uint8_t>(top);
+      OCR2A = static_cast<uint8_t>(total_ticks);
     }
   }
 
-  void config_compare(uint8_t timer_id, uint16_t top, uint8_t duty_cycle) {
-    const uint16_t compare =
-      static_cast<uint16_t>((static_cast<uint32_t>(duty_cycle) * top) / 200);
+  // WATCH OUT: compare match happens the moment when ticks passed > counter
+  // i.e. ticks_on = counter + 1
+  // Output Compare Channel B: Set the compare register for channel B
+  void config_compare(uint8_t timer_id, uint16_t counter) {
     if (timer_id == 0) {
-      OCR0B = static_cast<uint8_t>(compare);
+      OCR0B = static_cast<uint8_t>(counter);
     } else if (timer_id == 1) {
-      OCR1B = compare;
+      set_16_bit_register(&OCR1B, counter);
     } else {
-      OCR2B = static_cast<uint8_t>(compare);
+      OCR2B = static_cast<uint8_t>(counter);
     }
   }
 
   // Set the channel/pin configuration
   void config_channel(uint8_t timer_id, uint8_t ctrl) {
     // ctrl: 0bXXXX first two bits = channel A, second two bits = channel B
-    //       0b00 = none, 0b01 = CTC toggle each period, 0b11 = PWM
+    //       0b00 = disconnected, 0b01 = toggle, 0b10 = set low
     if (timer_id == 0) {
-      TCCR0A = (TCCR0A & ~0b00110000) | (ctrl << 4);
-      DDRD |= (1 << PD5); // Set GPIO_5 as output
+      TCCR0A = (TCCR0A & ~0b11110000) | (ctrl << 4);
+      DDRD = (DDRD & ~(1 << PD6)) | (!!(ctrl & 0b1100) << PD6); // Set GPIO_6 as output
+      DDRD = (DDRD & ~(1 << PD5)) | (!!(ctrl & 0b0011) << PD5); // Set GPIO_5 as output
     } else if (timer_id == 1) {
-      TCCR1A = (TCCR1A & ~0b00110000) | (ctrl << 4);
-      DDRB |= (1 << PB2); // Set GPIO_10 as output
+      TCCR1A = (TCCR1A & ~0b11110000) | (ctrl << 4);
+      DDRB = (DDRB & ~(1 << PB1)) | (!!(ctrl & 0b1100) << PB1); // Set GPIO_9 to output
+      DDRB = (DDRB & ~(1 << PB2)) | (!!(ctrl & 0b0011) << PB2); // Set GPIO_10 as output
     } else {
-      TCCR2A = (TCCR2A & ~0b11000000) | ((ctrl & 0b11) << 6);
-      if (ctrl != 0) {
-        DDRB |= (1 << PB3); // Set GPIO_11 as output
-      }
+      TCCR2A = (TCCR2A & ~0b11110000) | (ctrl << 4);
+      DDRB = (DDRB & ~(1 << PB3)) | (!!(ctrl & 0b1100) << PB3); // Set GPIO_11 as output
+      DDRD = (DDRD & ~(1 << PD3)) | (!!(ctrl & 0b0011) << PD3); // Set GPIO_3 as output
     }
   }
 
   // Set the prescaler and immediately start the timer
-  void config_scaler(uint8_t timer_id, uint8_t scaler) {
+  void config_scaler(uint8_t timer_id, uint8_t ctrl) {
     if (timer_id == 0) {
-      TCCR0B = (TCCR0B & ~0b111) | (scaler);
+      TCCR0B = (TCCR0B & ~0b111) | (ctrl);
     } else if (timer_id == 1) {
-      TCCR1B = (TCCR1B & ~0b111) | (scaler);
+      TCCR1B = (TCCR1B & ~0b111) | (ctrl);
     } else {
-      TCCR2B = (TCCR2B & ~0b111) | (scaler);
+      TCCR2B = (TCCR2B & ~0b111) | (ctrl);
     }
   }
 
   void config_interrupt(uint8_t timer_id, bool enable) {
     if (timer_id == 0) {
-      if (enable) {
-        TIMSK0 |= (1 << OCIE0A);
-      } else {
-        TIMSK0 &= ~(1 << OCIE0A);
-      }
+      if (enable) TIFR0 |= (1 << OCF0A); // Clear pending interrupt flag
+      TIMSK0 = (TIMSK0 & ~(1 << OCIE0A)) | (enable << OCIE0A);
     } else if (timer_id == 1) {
-      if (enable) {
-        TIMSK1 |= (1 << TOIE1);
-      } else {
-        TIMSK1 &= ~(1 << TOIE1);
-      }
+      if (enable) TIFR1 |= (1 << OCF1A);
+      TIMSK1 = (TIMSK1 & ~(1 << OCIE1A)) | (enable << OCIE1A);
     } else {
-      if (enable) {
-        TIMSK2 |= (1 << OCIE2A);
-      } else {
-        TIMSK2 &= ~(1 << OCIE2A);
-      }
+      if (enable) TIFR2 |= (1 << OCF2A);
+      TIMSK2 = (TIMSK2 & ~(1 << OCIE2A)) | (enable << OCIE2A);
     }
   }
 
-  //------------------------------------------------------------------------------
-  // Constants and helper functions
-  //------------------------------------------------------------------------------
+  void config_value(uint8_t timer_id, uint16_t value = 0) {
+    if (timer_id == 0) {
+      TCNT0 = static_cast<uint8_t>(value);
+    } else if (timer_id == 1) {
+      set_16_bit_register(&TCNT1, value);
+    } else {
+      TCNT2 = static_cast<uint8_t>(value);
+    }
+  }
+
+//------------------------------------------------------------------------------
+// Runtime helper functions
+//------------------------------------------------------------------------------
 
   struct Config {
     uint16_t ticks;
-    uint8_t scaler;
-    uint16_t rounding_error_us;
+    uint8_t scaler_shift;
   };
 
-  struct PrescalerEntry {
-    uint32_t max_ticks;       // Exclusive upper bound
-    uint8_t scaler_shift;     // log2(prescaler) for fast division/modulo
-    uint8_t code;             // Register bitmask
-  };
-
-  // Timer 0 (8-bit: max 256 ticks and 5 prescalers)
-  constexpr PrescalerEntry TIMER0_LUT[] = {
-    { 256,        0,  0b001 }, // prescaler 1
-    { 2048,       3,  0b010 }, // prescaler 8
-    { 16384,      6,  0b011 }, // prescaler 64
-    { 65536,      8,  0b100 }, // prescaler 256
-    { UINT32_MAX, 10, 0b101 }  // prescaler 1024
-  };
-
-  // Timer 1 (16-bit: max 65536 ticks and 5 prescalers)
-  constexpr PrescalerEntry TIMER1_LUT[] = {
-    { 65536,      0,  0b001 }, // prescaler 1
-    { 524288,     3,  0b010 }, // prescaler 8
-    { 4194304,    6,  0b011 }, // prescaler 64
-    { 16777216,   8,  0b100 }, // prescaler 256
-    { UINT32_MAX, 10, 0b101 }  // prescaler 1024
-  };
-
-  // Timer 2 (8-bit: max 256 ticks and 7 prescalers)
-  constexpr PrescalerEntry TIMER2_LUT[] = {
-    { 256,        0,  0b001 }, // prescaler 1
-    { 2048,       3,  0b010 }, // prescaler 8
-    { 8192,       5,  0b011 }, // prescaler 32
-    { 16384,      6,  0b100 }, // prescaler 64
-    { 32768,      7,  0b101 }, // prescaler 128
-    { 65536,      8,  0b110 }, // prescaler 256
-    { UINT32_MAX, 10, 0b111 }  // prescaler 1024
-  };
-
-  Config lookup_config(uint8_t timer_id, uint32_t period_us) {
-    const PrescalerEntry* lut;
-    if (timer_id == 0) {
-      lut = TIMER0_LUT;
-    } else if (timer_id == 1) {
-      lut = TIMER1_LUT;
-    } else {
-      lut = TIMER2_LUT;
-    }
-
-    const uint32_t period_ticks = period_us * 16;
-
-    for (uint8_t i = 0; ; ++i) {
-      if (period_ticks < lut[i].max_ticks) {
-        const uint8_t shift = lut[i].scaler_shift;
-        const uint16_t lost_bits = (period_ticks & (((uint32_t)1 << shift) - 1)) / 16;
-
-        Config c;
-        c.ticks = static_cast<uint16_t>((period_ticks >> shift) - 1);
-        c.scaler = lut[i].code;
-        c.rounding_error_us = lost_bits;
-        return c;
-      }
-    }
-  }
-
-  bool read_timer_config(uint8_t timer_id, uint16_t& top, uint16_t& prescaler) {
+  Config read_current_config(uint8_t timer_id) {
     uint8_t clock_select;
-
+    Config config;
     if (timer_id == 0) {
-      top = OCR0A;
+      config.ticks = OCR0A;
       clock_select = TCCR0B & 0b111;
       switch (clock_select) {
-      case 1: prescaler = 1; break;
-      case 2: prescaler = 8; break;
-      case 3: prescaler = 64; break;
-      case 4: prescaler = 256; break;
-      case 5: prescaler = 1024; break;
-      default: return false;
+      case 1: config.scaler_shift = 0; break;
+      case 2: config.scaler_shift = 3; break;
+      case 3: config.scaler_shift = 6; break;
+      case 4: config.scaler_shift = 8; break;
+      case 5: config.scaler_shift = 10; break;
+      default: config.scaler_shift = 0; // Prescaler set to invalid value
       }
     } else if (timer_id == 1) {
-      top = ICR1;
+      config.ticks = get_16_bit_register(&OCR1A);
       clock_select = TCCR1B & 0b111;
       switch (clock_select) {
-      case 1: prescaler = 1; break;
-      case 2: prescaler = 8; break;
-      case 3: prescaler = 64; break;
-      case 4: prescaler = 256; break;
-      case 5: prescaler = 1024; break;
-      default: return false;
-      }
-    } else if (timer_id == 2) {
-      top = OCR2A;
-      clock_select = TCCR2B & 0b111;
-      switch (clock_select) {
-      case 1: prescaler = 1; break;
-      case 2: prescaler = 8; break;
-      case 3: prescaler = 32; break;
-      case 4: prescaler = 64; break;
-      case 5: prescaler = 128; break;
-      case 6: prescaler = 256; break;
-      case 7: prescaler = 1024; break;
-      default: return false;
+      case 1: config.scaler_shift = 0; break;
+      case 2: config.scaler_shift = 3; break;
+      case 3: config.scaler_shift = 6; break;
+      case 4: config.scaler_shift = 8; break;
+      case 5: config.scaler_shift = 10; break;
+      default: config.scaler_shift = 0;
       }
     } else {
-      return false;
+      config.ticks = OCR2A;
+      clock_select = TCCR2B & 0b111;
+      switch (clock_select) {
+      case 1: config.scaler_shift = 0; break;
+      case 2: config.scaler_shift = 3; break;
+      case 3: config.scaler_shift = 5; break;
+      case 4: config.scaler_shift = 6; break;
+      case 5: config.scaler_shift = 7; break;
+      case 6: config.scaler_shift = 8; break;
+      case 7: config.scaler_shift = 10; break;
+      default: config.scaler_shift = 0;
+      }
     }
 
-    return top != 0;
+    return config;
   }
 
 } // anonymous namespace
@@ -237,114 +193,79 @@ namespace {
 //------------------------------------------------------------------------------
 
 namespace timer_detail {
-
-  void ctcm_apply(uint8_t timer_id, uint32_t period_us, bool channel, bool interrupt) {
-    if (timer_id != 1) {
-      config_mode(timer_id, 2);  // CTC mode for 8-bit timers
-    } else {
-      config_mode(timer_id, 12); // CTC mode for 16-bit timer
+  bool ctcm_init(uint8_t timer_id, uint8_t mode, uint16_t ticks, uint8_t scaler_code, uint8_t channel_code, bool interrupt) {
+    if (timer_modes[timer_id] != TIMER_OFF) {
+      return false;
     }
 
-    // Output toggles each compare match, so the compare period is half the output period
-    Config config = lookup_config(timer_id, period_us);
-
-    config_top(timer_id, config.ticks);
-    config_compare(timer_id, config.ticks, 200); // compare = TOP
-
-    if (channel) {
-      config_channel(timer_id, 0b01);
-    } else {
-      config_channel(timer_id, 0b00);
-    }
-
-    config_scaler(timer_id, config.scaler);
+    config_mode(timer_id, mode);
+    config_top(timer_id, ticks);
+    config_compare(timer_id, 0);
+    config_channel(timer_id, channel_code);
     config_interrupt(timer_id, interrupt);
+    config_scaler(timer_id, scaler_code);
+
     timer_modes[timer_id] = TIMER_CTC;
+    return true;
   }
 
-  void fpwm_apply(uint8_t timer_id, uint32_t period_us, bool channel, bool interrupt, uint8_t duty_cycle) {
-    if (timer_id != 1) {
-      config_mode(timer_id, 7);  // Fast PWM mode for 8-bit timers
-    } else {
-      config_mode(timer_id, 14); // Fast PWM mode for 16-bit timer
+  bool fpwm_init(uint8_t timer_id, uint8_t mode, uint16_t ticks, uint16_t ticks_on, uint8_t scaler_code, bool interrupt) {
+    if (timer_modes[timer_id] != TIMER_OFF) {
+      return false;
     }
 
-    Config config = lookup_config(timer_id, period_us);
-
-    config_top(timer_id, config.ticks);
-    config_compare(timer_id, config.ticks, duty_cycle);
-
-    if (channel) {
-      config_channel(timer_id, 0b10);
-    } else {
-      config_channel(timer_id, 0b00);
-    }
-
+    config_mode(timer_id, mode);
+    config_top(timer_id, ticks);
+    config_compare(timer_id, ticks_on - 1);
+    config_channel(timer_id, 0b0010); // PWM must have a channel on
     config_interrupt(timer_id, interrupt);
+    config_scaler(timer_id, scaler_code);
 
-    config_scaler(timer_id, config.scaler);
     timer_modes[timer_id] = TIMER_FPWM;
+    return true;
   }
 
   bool fpwm_update_ds(uint8_t timer_id, uint8_t duty_cycle) {
-    if (timer_id > 2 || timer_modes[timer_id] != TIMER_FPWM || duty_cycle > 200) {
+    if (timer_modes[timer_id] != TIMER_FPWM || duty_cycle == 0 || duty_cycle >= 200) {
       return false;
     }
+    Config config = read_current_config(timer_id);
 
-    uint16_t top;
-    uint16_t prescaler;
-    if (!read_timer_config(timer_id, top, prescaler)) {
+    // FPWM starts on then turns off at the compare match
+    const uint16_t ticks_on = ds_to_ticks_on(duty_cycle, config.ticks);
+    if (ticks_on == 0 || ticks_on >= config.ticks) {
       return false;
     }
-    config_compare(timer_id, top, duty_cycle);
+    config_compare(timer_id, ticks_on - 1);
+
     return true;
   }
 
   bool fpwm_update_us(uint8_t timer_id, uint32_t pulse_us) {
-    if (timer_id > 2 || timer_modes[timer_id] != TIMER_FPWM) {
+    if (timer_modes[timer_id] != TIMER_FPWM || pulse_us == 0) {
       return false;
     }
+    Config config = read_current_config(timer_id);
 
-    uint16_t top;
-    uint16_t prescaler;
-    if (!read_timer_config(timer_id, top, prescaler)) {
+    // FPWM starts on then turns off at the compare match
+    const uint16_t ticks_on = us_to_ticks(pulse_us, config.scaler_shift);
+    if (ticks_on == 0 || ticks_on >= config.ticks) {
       return false;
     }
+    config_compare(timer_id, ticks_on - 1);
 
-    const uint32_t timer_ticks = (uint32_t)top + 1;
-    const uint32_t clocks_per_us = F_CPU / 1000000UL;
-    if (clocks_per_us == 0) {
-      return false;
-    }
-
-    const uint32_t period_us = (timer_ticks * prescaler) / clocks_per_us;
-    if (pulse_us > period_us) {
-      return false;
-    }
-
-    uint32_t compare = (pulse_us * clocks_per_us + prescaler / 2) / prescaler;
-    if (compare > top) {
-      compare = top;
-    }
-    if (timer_id == 0) {
-      OCR0B = static_cast<uint8_t>(compare);
-    } else if (timer_id == 1) {
-      OCR1B = static_cast<uint16_t>(compare);
-    } else {
-      OCR2B = static_cast<uint8_t>(compare);
-    }
     return true;
   }
 
-} // namespace timer_detail
+  void timer_stop(uint8_t timer_id) {
+    config_interrupt(timer_id, false); // Disable interrupts
+    config_scaler(timer_id, 0b000); // Stop the timer
+    config_channel(timer_id, 0b0000); // Disconnect output pin
+    config_top(timer_id, 0); // Reset the TOP register to 0
+    config_compare(timer_id, 0); // Reset the compare register to 0
+    config_value(timer_id, 0); // Reset the counter to 0
+    config_mode(timer_id, 0); // Reset the mode to default
 
-bool ctcm_stop(uint8_t timer_id) {
-  if (timer_id > 2) {
-    return false;
+    timer_modes[timer_id] = TIMER_OFF;
   }
-  config_interrupt(timer_id, false); // Disable interrupts
-  config_channel(timer_id, 0b00); // Disconnect output pin
-  config_scaler(timer_id, 0b000); // Stop the timer
-  timer_modes[timer_id] = TIMER_OFF;
-  return true;
-}
+} // namespace timer_detail
